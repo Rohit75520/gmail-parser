@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Gmail Reader</title>
+    <style>
+        /* Basic styling */
+        body { font-family: sans-serif; margin: 20px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background-color: #f2f2f2; }
+        .controls { margin-bottom: 20px; display: flex; align-items: center; gap: 15px; }
+        button { padding: 8px 12px; border: none; background-color: #007bff; color: white; cursor: pointer; border-radius: 4px; }
+        button:hover { background-color: #0056b3; }
+        select { padding: 8px; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <h1>Gmail Attachment Reader</h1>
+    <div class="controls">
+        <label for="period-select">Select Time Period:</label>
+        <select id="period-select">
+            <option value="1d">1 Day</option>
+            <option value="1w" selected>1 Week</option>
+            <option value="1m">1 Month</option>
+            <option value="6m">6 Months</option>
+        </select>
+        <button id="fetch-btn">Fetch Emails</button>
+        <button id="export-btn">Export to CSV</button>
+        <button id="download-btn">Download Selected Attachments</button>
+    </div>
+    <table id="emails-table">
+        <thead>
+            <tr>
+                <th><input type="checkbox" id="select-all-checkbox"></th>
+                <th>From</th>
+                <th>Subject</th>
+                <th>Attachment Name</th>
+                <th>Attachment Type</th>
+                <th># of Attachments</th>
+            </tr>
+        </thead>
+        <tbody>
+            <!-- Data will be inserted here -->
+        </tbody>
+    </table>
+
+    <script>
+        let emailData = []; // Store data for CSV export
+
+        document.getElementById('fetch-btn').addEventListener('click', fetchEmails);
+        document.getElementById('export-btn').addEventListener('click', exportToCsv);
+        document.getElementById('download-btn').addEventListener('click', downloadSelectedAttachments);
+        document.getElementById('select-all-checkbox').addEventListener('change', toggleSelectAll);
+
+        function toggleSelectAll(event) {
+            const checkboxes = document.querySelectorAll('#emails-table tbody .attachment-checkbox');
+            checkboxes.forEach(checkbox => {
+                checkbox.checked = event.target.checked;
+            });
+        }
+
+        async function fetchEmails() {
+            const period = document.getElementById('period-select').value;
+            const tableBody = document.querySelector('#emails-table tbody');
+            tableBody.innerHTML = '<tr><td colspan="7">Loading...</td></tr>';
+
+            try {
+                const response = await fetch(`/api/emails?period=${period}`);
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.error || 'Failed to fetch emails');
+                }
+                emailData = await response.json();
+                
+                tableBody.innerHTML = ''; // Clear loading message
+
+                if (emailData.length === 0) {
+                    tableBody.innerHTML = '<tr><td colspan="7">No emails with attachments found for this period.</td></tr>';
+                    return;
+                }
+
+                emailData.forEach(email => {
+                    const row = tableBody.insertRow();
+                    
+                    const checkboxCell = row.insertCell();
+                    const checkbox = document.createElement('input');
+                    checkbox.type = 'checkbox';
+                    checkbox.className = 'attachment-checkbox';
+                    checkbox.dataset.messageId = email.message_id;
+                    checkbox.dataset.attachmentId = email.attachment_id;
+                    checkbox.dataset.filename = email.attachment_name;
+                    
+                    checkboxCell.appendChild(checkbox);
+
+                    row.insertCell().textContent = email.email_id;
+                    row.insertCell().textContent = email.subject;
+                    row.insertCell().textContent = email.attachment_name;
+                    
+                    row.insertCell().textContent = email.file_type;
+                    row.insertCell().textContent = email.no_of_attachments;
+                });
+
+            } catch (error) {
+                tableBody.innerHTML = `<tr><td colspan="7">Error: ${error.message}</td></tr>`;
+                console.error('Error fetching emails:', error);
+            }
+        }
+
+        async function downloadSelectedAttachments() {
+            const checkboxes = document.querySelectorAll('.attachment-checkbox:checked');
+            const downloadBtn = document.getElementById('download-btn');
+
+            if (checkboxes.length === 0) {
+                alert("Please select at least one attachment to download.");
+                return;
+            }
+
+            downloadBtn.textContent = 'Downloading...';
+            downloadBtn.disabled = true;
+
+            try {
+                if (checkboxes.length === 1) {
+                    // Single file download
+                    const cb = checkboxes[0];
+                    const messageId = cb.dataset.messageId;
+                    const attachmentId = cb.dataset.attachmentId;
+                    const filename = cb.dataset.filename;
+
+                    const response = await fetch(`/api/download_attachment/${messageId}/${attachmentId}?filename=${encodeURIComponent(filename)}`);
+
+                    if (!response.ok) {
+                        throw new Error('Download failed. Please try again.');
+                    }
+                    const blob = await response.blob();
+                    triggerDownload(blob, filename);
+
+                } else {
+                    // Multiple file (zip) download
+                    const attachmentsToDownload = Array.from(checkboxes).map(cb => ({
+                        message_id: cb.dataset.messageId,
+                        attachment_id: cb.dataset.attachmentId,
+                        filename: cb.dataset.filename
+                        
+                    }));
+
+                    const response = await fetch('/api/download_attachments', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(attachmentsToDownload)
+                    });
+
+                    if (!response.ok) {
+                        throw new Error('Download failed. Please try again.');
+                    }
+                    const blob = await response.blob();
+                    triggerDownload(blob, 'attachments.zip');
+                }
+            } catch (error) {
+                alert(error.message);
+                console.error('Error downloading attachments:', error);
+            } finally {
+                downloadBtn.textContent = 'Download Selected Attachments';
+                downloadBtn.disabled = false;
+            }
+        }
+
+        function triggerDownload(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.setAttribute('hidden', '');
+            a.setAttribute('href', url);
+            a.setAttribute('download', filename);
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        function exportToCsv() {
+            if (emailData.length === 0) {
+                alert("No data to export.");
+                return;
+            }
+
+            const headers = [
+                "From", 
+                "Subject", 
+                "Attachment Name", 
+                "Attachment Type", 
+                "Number of Attachments"
+            ];
+            const csvRows = [headers.join(',')];
+
+            for (const row of emailData) {
+                const values = [
+                    `"${(row.email_id || '').replace(/"/g, '""')}"`,
+                    `"${(row.subject || '').replace(/"/g, '""')}"`,
+                    `"${(row.attachment_name || '').replace(/"/g, '""')}"`,
+                    `"${(row.file_type || '').replace(/"/g, '""')}"`,
+                    row.no_of_attachments
+                ];
+                csvRows.push(values.join(','));
+            }
+
+            const csvString = csvRows.join('\n');
+            const blob = new Blob([csvString], { type: 'text/csv' });
+            triggerDownload(blob, 'emails.csv');
+        }
+
+        // Fetch emails on initial load
+        fetchEmails();
+    </script>"/g, '""')}"`, 
+                    `"${(row.subject || '').replace(/"/g, '""')}"`, 
+                    `"${(row.attachment_name || '').replace(/"/g, '""')}"`, 
+                    `"${(row.unique_id || '').replace(/"/g, '""')}"`, 
+                    `"${(row.file_type || '').replace(/"/g, '""')}"`, 
+                    row.no_of_attachments
+                ];
+                csvRows.push(values.join(','));
+            }
+
+            const csvString = csvRows.join('\n');
+            const blob = new Blob([csvString], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.setAttribute('hidden', '');
+            a.setAttribute('href', url);
+            a.setAttribute('download', 'emails.csv');
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        // Fetch emails on initial load
+        fetchEmails();
+    </script>"/g, '""')}"`, 
+                    `"${(row.subject || '').replace(/"/g, '""')}"`, 
+                    `"${(row.attachment_name || '').replace(/"/g, '""')}"`, 
+                    `"${(row.file_type || '').replace(/"/g, '""')}"`, 
+                    row.no_of_attachments
+                ];
+                csvRows.push(values.join(','));
+            }
+
+            const csvString = csvRows.join('\n');
+            const blob = new Blob([csvString], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.setAttribute('hidden', '');
+            a.setAttribute('href', url);
+            a.setAttribute('download', 'emails.csv');
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        // Fetch emails on initial load
+        fetchEmails();
+    </script>
+</body>
+</html>
